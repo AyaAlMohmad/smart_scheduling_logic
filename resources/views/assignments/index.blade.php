@@ -9,7 +9,7 @@
                     <td class="p-3">{{ $assignment->title }}</td>
                     <td>{{ $assignment->subject->name }}</td>
                     <td>{{ $assignment->type }}</td>
-                    <td>{{ $assignment->due_date->format('Y-m-d H:i') }}</td>
+                    <td>{{ $assignment->due_date->format('Y-m-d g:i A') }}</td>
                     <td>{{ $assignment->status }}</td>
                     <td>
                         @if($assignment->status === 'pending')

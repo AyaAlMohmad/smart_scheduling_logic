@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use App\Models\AppNotification;
+use App\Models\User;
+use App\Observers\AppNotificationObserver;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -19,6 +22,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        config(['webpush.vapid.subject' => config('webpush.vapid.subject') ?: config('app.url')]);
+        User::deleting(fn ($user) => $user->pushSubscriptions()->delete());
+        AppNotification::observe(AppNotificationObserver::class);
         //
     }
 }

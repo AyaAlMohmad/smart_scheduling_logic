@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\AppNotification;
 use App\Models\AssignmentExam;
-use App\Models\AvailabilitySlot;
 use App\Models\EnergyLog;
 use App\Models\StudySession;
 use App\Models\Subject;
@@ -82,13 +81,14 @@ class SmartScheduleService
                 // Prefer subjects whose difficulty matches today's energy.
                 $orderedSubjects = $subjectsByNeed->sortByDesc(function (Subject $s) use ($subjectWeights, $dayEnergy) {
                     $match = $s->difficultyWeight() <= $dayEnergy ? 10 : 0;
+
                     return $match + ($subjectWeights[$s->id] ?? 0);
                 });
 
                 foreach ($slots as $slot) {
                     $freeIntervals = $this->subtractOccupied(
-                        CarbonImmutable::parse($dateStr . ' ' . $slot->start_time),
-                        CarbonImmutable::parse($dateStr . ' ' . $slot->end_time),
+                        CarbonImmutable::parse($dateStr.' '.$slot->start_time),
+                        CarbonImmutable::parse($dateStr.' '.$slot->end_time),
                         $occupied->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
                         $created->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
                     );
@@ -146,8 +146,8 @@ class SmartScheduleService
 
             foreach ($availability->get($date->dayOfWeek, collect()) as $slot) {
                 $free = $this->subtractOccupied(
-                    CarbonImmutable::parse($dateStr . ' ' . $slot->start_time),
-                    CarbonImmutable::parse($dateStr . ' ' . $slot->end_time),
+                    CarbonImmutable::parse($dateStr.' '.$slot->start_time),
+                    CarbonImmutable::parse($dateStr.' '.$slot->end_time),
                     $occupied->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
                 );
 
@@ -166,7 +166,7 @@ class SmartScheduleService
                         AppNotification::create([
                             'user_id' => $user->id,
                             'title' => 'Session rescheduled',
-                            'message' => "Your {$session->subject->name} session was moved to {$dateStr} at {$start->format('H:i')}.",
+                            'message' => "Your {$session->subject->name} session was moved to {$dateStr} at {$start->format('g:i A')}.",
                         ]);
 
                         return $session->refresh();
@@ -265,7 +265,7 @@ class SmartScheduleService
     /**
      * Subtract occupied sessions from a free window, returning free intervals.
      *
-     * @param Collection<int, StudySession> ...$occupiedGroups
+     * @param  Collection<int, StudySession>  ...$occupiedGroups
      * @return array<int, array{0: CarbonImmutable, 1: CarbonImmutable}>
      */
     private function subtractOccupied(CarbonImmutable $start, CarbonImmutable $end, Collection ...$occupiedGroups): array
@@ -277,13 +277,14 @@ class SmartScheduleService
 
         foreach ($occupied as $session) {
             $dateStr = $session->scheduled_date->toDateString();
-            $busyStart = CarbonImmutable::parse($dateStr . ' ' . $session->start_time);
-            $busyEnd = CarbonImmutable::parse($dateStr . ' ' . $session->end_time);
+            $busyStart = CarbonImmutable::parse($dateStr.' '.$session->start_time);
+            $busyEnd = CarbonImmutable::parse($dateStr.' '.$session->end_time);
 
             $next = [];
             foreach ($intervals as [$s, $e]) {
                 if ($busyEnd->lte($s) || $busyStart->gte($e)) {
                     $next[] = [$s, $e];
+
                     continue;
                 }
                 if ($busyStart->gt($s)) {

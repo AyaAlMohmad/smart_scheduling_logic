@@ -4,7 +4,7 @@
         <div class="bg-white p-6 shadow-sm sm:rounded-lg">
             <p>Subject: {{ $assignment->subject->name }}</p>
             <p>Type: {{ $assignment->type }} | Status: {{ $assignment->status }}</p>
-            <p>Due: {{ $assignment->due_date->format('Y-m-d H:i') }}</p>
+            <p>Due: {{ $assignment->due_date->format('Y-m-d g:i A') }}</p>
             @if($assignment->description)<p class="mt-2">{{ $assignment->description }}</p>@endif
         </div>
     </div></div>

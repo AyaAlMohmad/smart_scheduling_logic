@@ -9,15 +9,15 @@ use App\Http\Requests\UpdateStudySessionRequest;
 use App\Models\StudySession;
 use App\Services\SmartScheduleService;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class ScheduleController extends Controller
 {
-    public function __construct(private readonly SmartScheduleService $scheduler)
-    {
-    }
+    public function __construct(private readonly SmartScheduleService $scheduler) {}
 
     /**
      * Show the weekly study schedule.
@@ -73,6 +73,12 @@ class ScheduleController extends Controller
     public function update(UpdateStudySessionRequest $request, StudySession $session): RedirectResponse
     {
         $session->update($request->validated());
+        if ($session->wasChanged(['scheduled_date', 'start_time', 'end_time'])) {
+            $request->user()->appNotifications()->create([
+                'title' => 'تم تعديل موعد الجلسة', 'target' => 'schedule',
+                'message' => $session->subject->name.' — '.$session->scheduled_date->toDateString().' '.CarbonImmutable::parse($session->start_time)->format('g:i A'),
+            ]);
+        }
 
         return redirect()->route('schedule.index')->with('success', 'Session updated.');
     }
@@ -110,6 +116,12 @@ class ScheduleController extends Controller
 
         $moved = $this->scheduler->rescheduleSession($session);
 
+        if ($request->expectsJson()) {
+            abort_unless($moved, 422, 'لا يوجد وقت متاح خلال الأسبوعين القادمين.');
+
+            return back()->with('success', 'Session rescheduled.');
+        }
+
         return back()->with(
             $moved ? 'success' : 'error',
             $moved ? 'Session rescheduled.' : 'No free slot found in the next two weeks.'
@@ -119,12 +131,15 @@ class ScheduleController extends Controller
     /**
      * Detect and auto-fix conflicting sessions.
      */
-    public function resolveConflicts(Request $request): RedirectResponse
+    public function resolveConflicts(Request $request): RedirectResponse|JsonResponse
     {
         $result = $this->scheduler->resolveConflicts($request->user());
+        if ($request->expectsJson()) {
+            return response()->json(['message' => "أعيدت جدولة {$result['rescheduled']} جلسة، وتعذرت جدولة {$result['failed']} جلسة لعدم توفر وقت مناسب."]);
+        }
 
-        return back()->with('success', "Resolved {$result['rescheduled']} conflicts" .
-            ($result['failed'] ? " ({$result['failed']} could not be placed)" : '') . '.');
+        return back()->with('success', "Resolved {$result['rescheduled']} conflicts".
+            ($result['failed'] ? " ({$result['failed']} could not be placed)" : '').'.');
     }
 
     /**
@@ -134,10 +149,12 @@ class ScheduleController extends Controller
     {
         $user = $request->user();
 
-        $user->availabilitySlots()->delete();
-        foreach ($request->validated('slots') as $slot) {
-            $user->availabilitySlots()->create($slot);
-        }
+        DB::transaction(function () use ($user, $request): void {
+            $user->availabilitySlots()->delete();
+            foreach ($request->validated('slots') as $slot) {
+                $user->availabilitySlots()->create($slot);
+            }
+        });
 
         return back()->with('success', 'Availability updated.');
     }

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -14,9 +15,13 @@ class StudySession extends Model
     use HasFactory;
 
     public const STATUS_SCHEDULED = 'scheduled';
+
     public const STATUS_IN_PROGRESS = 'in_progress';
+
     public const STATUS_COMPLETED = 'completed';
+
     public const STATUS_MISSED = 'missed';
+
     public const STATUS_RESCHEDULED = 'rescheduled';
 
     protected function casts(): array
@@ -36,13 +41,13 @@ class StudySession extends Model
         return $this->belongsTo(Subject::class);
     }
 
-    public function scopeForDate(Builder $query, string|\Carbon\CarbonInterface $date): Builder
+    public function scopeForDate(Builder $query, string|CarbonInterface $date): Builder
     {
         return $query->whereDate('scheduled_date', $date);
     }
 
     public function scopeActive(Builder $query): Builder
     {
-        return $query->whereIn('status', [self::STATUS_SCHEDULED, self::STATUS_IN_PROGRESS]);
+        return $query->whereIn('status', [self::STATUS_SCHEDULED, self::STATUS_IN_PROGRESS, self::STATUS_RESCHEDULED]);
     }
 }

@@ -6,6 +6,7 @@ use App\Models\AssignmentExam;
 use App\Models\EnergyLog;
 use App\Models\StudySession;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
@@ -16,7 +17,7 @@ class DashboardController extends Controller
      * Student overview: task stats, weekly schedule, energy tracker,
      * pomodoro totals and chart-ready analytics data.
      */
-    public function index(Request $request): View
+    public function index(Request $request): View|JsonResponse
     {
         $user = $request->user();
         $weekStart = CarbonImmutable::now()->startOfWeek();
@@ -77,7 +78,85 @@ class DashboardController extends Controller
                 ->pluck('total', 'name'),
         ];
 
+        $assignments = $user->assignmentsExams()->with('subject')->orderBy('due_date')->get();
+        $focusSessions = $user->pomodoroSessions()->where('created_at', '>=', CarbonImmutable::now()->startOfMonth()->min(CarbonImmutable::now()->startOfWeek()))->get();
+        $days = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+        $plannerData = [
+            'profile' => ['name' => $user->name, 'email' => $user->email, 'studyYear' => $user->study_year],
+            'availability' => $user->availabilitySlots()->orderBy('day_of_week')->orderBy('start_time')->get()->map(fn ($slot) => [
+                'day_of_week' => $slot->day_of_week, 'start_time' => substr($slot->start_time, 0, 5), 'end_time' => substr($slot->end_time, 0, 5),
+            ]),
+            'push' => ['publicKey' => config('webpush.vapid.public_key'), 'configured' => (bool) (config('webpush.vapid.public_key') && config('webpush.vapid.private_key') && config('webpush.vapid.subject')), 'workerUrl' => asset('service-worker.js')],
+            'today' => today()->toDateString(),
+            'subjects' => $user->subjects()->withCount([
+                'assignmentsExams',
+                'assignmentsExams as completed_count' => fn ($query) => $query->completed(),
+            ])->orderBy('name')->get()->map(fn ($subject) => [
+                'id' => (string) $subject->id,
+                'name' => $subject->name,
+                'difficulty' => ['low' => 'easy', 'medium' => 'medium', 'high' => 'hard'][$subject->difficulty_level],
+                'progress' => $subject->assignments_exams_count > 0 ? round($subject->completed_count / $subject->assignments_exams_count * 100) : 0,
+                'color' => $subject->color, 'priority' => $subject->priority ?? 3,
+                'deleteUrl' => route('subjects.destroy', $subject),
+                'updateUrl' => route('subjects.update', $subject),
+            ]),
+            'tasks' => $assignments->map(fn ($task) => [
+                'id' => (string) $task->id,
+                'title' => $task->title,
+                'subject' => $task->subject->name,
+                'subjectId' => (string) $task->subject_id,
+                'type' => $task->type === 'exam' ? 'exam' : 'task',
+                'date' => $task->due_date->toDateString(),
+                'dueAt' => $task->due_date->format('Y-m-d\\TH:i'), 'description' => $task->description,
+                'deleteUrl' => route('assignments.destroy', $task),
+                'priority' => $task->priority,
+                'done' => $task->status === AssignmentExam::STATUS_COMPLETED,
+                'updateUrl' => route('assignments.update', $task),
+            ]),
+            'sessions' => $weeklySessions->flatten(1)->map(fn ($session) => [
+                (string) $session->id, $session->subject->name,
+                $session->notes ?: 'جلسة دراسة', $days[$session->scheduled_date->dayOfWeek],
+                substr($session->start_time, 0, 5),
+                $session->scheduled_date->toDateString(), substr($session->end_time, 0, 5),
+                route('schedule.update', $session), $session->status,
+                (string) $session->subject_id, $session->notes, route('schedule.destroy', $session), route('schedule.reschedule', $session),
+            ])->values(),
+            'energy' => $energyWeek->get(today()->toDateString())?->energy_level,
+            'notifications' => $user->appNotifications()->latest('id')->limit(20)->get()->map->plannerData(),
+            'unreadNotifications' => $user->appNotifications()->unread()->count(),
+            'focusMinutesToday' => (int) $focusSessions->filter(fn ($session) => $session->created_at->isToday())->sum('duration_minutes'),
+            'focusMinutesWeek' => (int) $focusMinutesWeek,
+            'focusDays' => $focusSessions->groupBy(fn ($session) => $session->created_at->toDateString())
+                ->map(fn ($sessions) => (int) $sessions->sum('duration_minutes')),
+            'weekDates' => collect(range(0, 6))->mapWithKeys(fn ($offset) => [
+                $days[$weekStart->addDays($offset)->dayOfWeek] => $weekStart->addDays($offset)->toDateString(),
+            ]),
+            'hasAvailability' => $user->availabilitySlots()->exists(),
+            'urls' => [
+                'dashboard' => route('dashboard'),
+                'tasks' => route('assignments.store'),
+                'subjects' => route('subjects.store'),
+                'energy' => route('energy.store'),
+                'generate' => route('schedule.generate'),
+                'availability' => route('schedule.availability'),
+                'pomodoro' => route('pomodoro.store'),
+                'readAll' => route('notifications.read-all'),
+                'login' => route('login'),
+                'sessionStore' => route('schedule.store'), 'resolveConflicts' => route('schedule.resolve-conflicts'),
+                'notifications' => route('notifications.index'),
+                'focusHistory' => route('pomodoro.index'), 'energyHistory' => route('energy.index'),
+                'studyYear' => route('profile.study-year'),
+                'profile' => route('profile.update'), 'password' => route('password.update'), 'deleteAccount' => route('profile.destroy'),
+                'pushStore' => route('push.store'), 'pushDestroy' => route('push.destroy'), 'home' => url('/'),
+            ],
+        ];
+
+        if ($request->expectsJson()) {
+            return response()->json($plannerData);
+        }
+
         return view('dashboard', [
+            'plannerData' => $plannerData,
             'completedTasks' => $completed,
             'pendingTasks' => $pending,
             'progressRate' => $total > 0 ? round($completed / $total * 100, 1) : 0,

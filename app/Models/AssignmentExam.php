@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['user_id', 'subject_id', 'title', 'description', 'type', 'due_date', 'status'])]
+#[Fillable(['user_id', 'subject_id', 'title', 'description', 'type', 'due_date', 'status', 'priority'])]
 class AssignmentExam extends Model
 {
     use HasFactory;
@@ -16,9 +16,11 @@ class AssignmentExam extends Model
     protected $table = 'assignments_exams';
 
     public const TYPE_ASSIGNMENT = 'assignment';
+
     public const TYPE_EXAM = 'exam';
 
     public const STATUS_PENDING = 'pending';
+
     public const STATUS_COMPLETED = 'completed';
 
     protected function casts(): array

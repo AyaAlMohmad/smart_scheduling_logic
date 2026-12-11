@@ -26,7 +26,7 @@
             <ul class="list-disc ms-6">
                 @foreach($sessions as $session)
                     <li>
-                        {{ $session->created_at->format('Y-m-d H:i') }} — {{ $session->duration_minutes }} min
+                        {{ $session->created_at->format('Y-m-d g:i A') }} — {{ $session->duration_minutes }} min
                         {{ $session->subject?->name }}
                         <form method="POST" action="{{ route('pomodoro.destroy', $session) }}" class="inline">@csrf @method('DELETE')
                             <button class="underline text-red-600">delete</button>

@@ -2,9 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Models\AssignmentExam;
-use App\Models\StudySession;
-use App\Models\Subject;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -216,6 +213,69 @@ class StudyAppTest extends TestCase
             ->assertOk()
             ->assertSee('T2')
             ->assertSee('50'); // 1 of 2 completed = 50% progress rate
+    }
+
+    public function test_planner_data_contains_only_the_authenticated_students_records(): void
+    {
+        [$user, $subject] = $this->userWithSubject();
+        $user->assignmentsExams()->create([
+            'subject_id' => $subject->id, 'title' => 'My homework', 'type' => 'assignment',
+            'due_date' => today()->addDay(), 'status' => 'completed',
+        ]);
+        $other = User::factory()->create();
+        $other->subjects()->create(['name' => 'Private subject', 'difficulty_level' => 'low']);
+
+        $this->actingAs($user)->getJson(route('dashboard'))
+            ->assertOk()
+            ->assertJsonPath('tasks.0.title', 'My homework')
+            ->assertJsonPath('tasks.0.done', true)
+            ->assertJsonCount(1, 'subjects')
+            ->assertJsonMissing(['name' => 'Private subject']);
+    }
+
+    public function test_planner_analytics_include_the_entire_month_and_exclude_other_students(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 31)->setTime(12, 0));
+        $user = User::factory()->create();
+        $user->pomodoroSessions()->create(['duration_minutes' => 45])
+            ->forceFill(['created_at' => '2026-12-01 10:00:00'])->save();
+        $user->pomodoroSessions()->create(['duration_minutes' => 25]);
+        User::factory()->create()->pomodoroSessions()->create(['duration_minutes' => 90]);
+
+        $this->actingAs($user)->getJson(route('dashboard'))
+            ->assertOk()
+            ->assertJsonPath('focusMinutesToday', 25)
+            ->assertJsonPath('focusMinutesWeek', 25)
+            ->assertJsonPath('focusDays.2026-12-01', 45)
+            ->assertJsonPath('focusDays.2026-12-31', 25);
+    }
+
+    public function test_task_priority_is_saved_and_invalid_priority_is_rejected(): void
+    {
+        [$user, $subject] = $this->userWithSubject();
+        $payload = [
+            'subject_id' => $subject->id, 'title' => 'Important task', 'type' => 'assignment',
+            'due_date' => today()->addDay()->toDateString(), 'priority' => 'high',
+        ];
+        $this->actingAs($user)->postJson(route('assignments.store'), $payload)->assertRedirect();
+        $task = $user->assignmentsExams()->firstOrFail();
+        $this->assertSame('high', $task->priority);
+        $this->patchJson(route('assignments.update', $task), ['priority' => 'invalid'])
+            ->assertUnprocessable()->assertJsonValidationErrors('priority');
+        $this->assertSame('high', $task->fresh()->priority);
+    }
+
+    public function test_planner_does_not_allow_updating_another_students_task(): void
+    {
+        [$owner, $subject] = $this->userWithSubject();
+        $task = $owner->assignmentsExams()->create([
+            'subject_id' => $subject->id, 'title' => 'Private task', 'type' => 'assignment',
+            'due_date' => today()->addDay(),
+        ]);
+        $this->actingAs(User::factory()->create())
+            ->patchJson(route('assignments.update', $task), ['status' => 'completed'])
+            ->assertForbidden();
+        $this->assertSame('pending', $task->fresh()->status);
     }
 
     public function test_guests_are_redirected_to_login(): void

@@ -18,6 +18,7 @@ class StoreAssignmentRequest extends FormRequest
             'subject_id' => ['required', Rule::exists('subjects', 'id')->where('user_id', $this->user()->id)],
             'title' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
+            'priority' => ['sometimes', 'required', Rule::in(['low', 'medium', 'high'])],
             'type' => ['required', Rule::in(['assignment', 'exam'])],
             'due_date' => ['required', 'date'],
         ];

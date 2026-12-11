@@ -4,18 +4,31 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\StorePomodoroRequest;
 use App\Models\PomodoroSession;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 class PomodoroController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request): View|JsonResponse
     {
         $sessions = $request->user()->pomodoroSessions()
             ->with('subject')
             ->latest()
             ->paginate(20);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'data' => $sessions->getCollection()->map(fn ($session) => [
+                    'id' => (string) $session->id, 'date' => $session->created_at->format('Y-m-d g:i A'),
+                    'subject' => $session->subject?->name ?? 'تركيز حر', 'subjectId' => (string) $session->subject_id,
+                    'minutes' => $session->duration_minutes,
+                    'deleteUrl' => route('pomodoro.destroy', $session),
+                ]),
+                'nextPageUrl' => $sessions->nextPageUrl(), 'previousPageUrl' => $sessions->previousPageUrl(),
+            ]);
+        }
 
         return view('pomodoro.index', [
             'sessions' => $sessions,

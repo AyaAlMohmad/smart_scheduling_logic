@@ -8,7 +8,7 @@
             @forelse($notifications as $notification)
                 <div class="bg-white p-4 shadow-sm sm:rounded-lg {{ $notification->is_read ? 'opacity-60' : '' }}">
                     <strong>{{ $notification->title }}</strong>
-                    <p>{{ $notification->message }}</p>
+                    <p data-clock-text>{{ $notification->message }}</p>
                     <div class="text-sm text-gray-500">{{ $notification->created_at->diffForHumans() }}</div>
                     @unless($notification->is_read)
                         <form method="POST" action="{{ route('notifications.read', $notification) }}" class="inline">@csrf @method('PATCH')

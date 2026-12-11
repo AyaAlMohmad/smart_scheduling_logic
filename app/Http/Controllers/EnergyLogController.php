@@ -3,17 +3,28 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\StoreEnergyLogRequest;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 class EnergyLogController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request): View|JsonResponse
     {
         $logs = $request->user()->energyLogs()
             ->orderByDesc('date')
             ->paginate(30);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'data' => $logs->getCollection()->map(fn ($log) => [
+                    'id' => (string) $log->id, 'date' => $log->date->toDateString(), 'level' => $log->energy_level,
+                    'deleteUrl' => route('energy.destroy', $log),
+                ]),
+                'nextPageUrl' => $logs->nextPageUrl(), 'previousPageUrl' => $logs->previousPageUrl(),
+            ]);
+        }
 
         return view('energy.index', compact('logs'));
     }

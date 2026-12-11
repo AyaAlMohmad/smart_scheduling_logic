@@ -18,7 +18,7 @@
                     <ul class="list-disc ms-6">
                         @foreach($daySessions as $session)
                             <li>
-                                {{ substr($session->start_time, 0, 5) }}–{{ substr($session->end_time, 0, 5) }}
+                                {{ \Carbon\CarbonImmutable::parse($session->start_time)->format('g:i A') }}–{{ \Carbon\CarbonImmutable::parse($session->end_time)->format('g:i A') }}
                                 {{ $session->subject->name }} ({{ $session->status }})
                                 <a href="{{ route('schedule.edit', $session) }}" class="underline">edit</a>
                                 <form method="POST" action="{{ route('schedule.reschedule', $session) }}" class="inline">@csrf
