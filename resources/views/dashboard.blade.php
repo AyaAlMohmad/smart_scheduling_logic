@@ -58,8 +58,8 @@
       <article class="card"><div class="toolbar"><div class="filters"><button class="filter active" data-filter="all">الكل</button><button class="filter" data-filter="task">مهام</button><button class="filter" data-filter="exam">اختبارات</button><button class="filter" data-filter="done">مكتملة</button></div><input id="search" placeholder="ابحثي عن مهمة..." aria-label="البحث عن مهمة"></div><div id="taskList"></div></article>
     </section>
     <section class="page" id="schedule" data-title="الجدول الأسبوعي">
-      <div class="section-head"><div><p class="eyebrow">خططي بذكاء ومرونة</p><h1>الجدول الدراسي الأسبوعي</h1><p class="muted">اختاري أي جلسة لإعادة جدولتها.</p></div><div class="action-group"><button class="primary" id="addSession">إضافة جلسة</button><button class="outline" id="autoSchedule">✦ إعادة ترتيب ذكية</button></div></div>
-      <article class="card"><div class="schedule-wrap"><div class="schedule" id="scheduleGrid"></div></div><p class="muted">يمكنك نقل الجلسات إلى يوم ووقت آخر عند حدوث تغيير في خطتك.</p></article>
+      <div class="section-head"><div><p class="eyebrow">خططي بذكاء ومرونة</p><h1>الجدول الدراسي الأسبوعي</h1><p class="muted">اختاري أي جلسة لإعادة جدولتها.</p></div><div class="action-group"><button class="outline" id="autoSchedule">✦ إعادة ترتيب ذكية</button></div></div>
+      <article class="card"><div class="schedule-wrap"><div class="schedule" id="scheduleGrid"></div></div><p class="muted">تظهر المهام والاختبارات في يوم ووقت تسليمها كجلسات في الجدول، ويمكنك نقل الجلسات الدراسية عند حدوث تغيير في خطتك.</p></article>
     </section>
     <section class="page" id="subjects" data-title="المواد الدراسية">
       <div class="section-head"><div><p class="eyebrow">اعرفي أين تذهب طاقتك</p><h1>المواد ومستوى الصعوبة</h1><p class="muted">حددي صعوبة كل مادة لموازنة وقت المذاكرة.</p></div><button class="primary" id="addSubject">＋ إضافة مادة</button></div><div class="subjects" id="subjectsGrid"></div>

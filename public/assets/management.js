@@ -158,7 +158,8 @@
     if (!subject || !confirm(`حذف «${subject.name}» سيحذف المهام والجلسات المرتبطة بها أيضاً. هل تريدين المتابعة؟`)) return;
     await save(subject.deleteUrl, "DELETE"); close("subjectDialog"); toast("تم حذف المادة");
   });
-  $("#addSession").onclick = () => openSession();
+  const addSessionButton = $("#addSession");
+  if (addSessionButton) addSessionButton.onclick = () => openSession();
   $("#sessionEditorForm").addEventListener("submit", (event) => {
     event.preventDefault();
     perform(event.submitter, async () => {

@@ -93,10 +93,15 @@
     if (id === "analytics") drawChart();
     window.studyPlannerManagement?.onNavigate(id);
   }
+  const sessionTasks = () => data.sessions.map((s) => ({
+    id: "s" + s[0], title: s[1], subject: s[1], subjectId: s[9], type: "task", kind: "session",
+    date: s[5], time: s[4], done: s[8] === "completed", status: s[8], updateUrl: s[7], sessionId: s[0],
+  }));
   function renderTasks() {
     const query = $("#search").value.toLowerCase();
-    const rows = data.tasks.filter((t) => (filter === "all" || (filter === "done" && t.done) || (filter === t.type && !t.done)) && (t.title + t.subject).toLowerCase().includes(query));
-    $("#taskList").innerHTML = rows.length ? rows.map((t) => `<div class="task-row ${t.done ? "done" : ""}"><input type="checkbox" aria-label="إكمال ${esc(t.title)}" data-done="${t.id}" ${t.done ? "checked" : ""}><div><b>${esc(t.title)}</b><small>${subjectLabel(t.subjectId, t.subject)}</small></div><span class="tag ${t.type === "exam" ? "exam" : ""}">${t.type === "exam" ? "اختبار" : "مهمة"}</span><span class="task-date">${esc(t.date)}</span><button data-edit="${t.id}" aria-label="تعديل ${esc(t.title)}">···</button></div>`).join("") : '<p class="muted">لا توجد مهام مطابقة.</p>';
+    const items = [...data.tasks, ...sessionTasks()].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+    const rows = items.filter((t) => (filter === "all" || (filter === "done" && t.done) || (filter === t.type && !t.done)) && (t.title + t.subject).toLowerCase().includes(query));
+    $("#taskList").innerHTML = rows.length ? rows.map((t) => `<div class="task-row ${t.done ? "done" : ""}"><input type="checkbox" aria-label="إكمال ${esc(t.title)}" data-done="${t.id}" ${t.done ? "checked" : ""}><div><b>${esc(t.title)}${t.time ? ` <small dir="ltr">${esc(formatTime(t.time))}</small>` : ""}</b><small>${subjectLabel(t.subjectId, t.subject)}</small></div><span class="tag ${t.type === "exam" ? "exam" : ""}">${t.kind === "session" && t.status === "missed" ? "فائتة" : t.type === "exam" ? "اختبار" : "مهمة"}</span><span class="task-date">${esc(t.date)}</span><button data-edit="${t.id}" aria-label="تعديل ${esc(t.title)}">···</button></div>`).join("") : '<p class="muted">لا توجد مهام مطابقة.</p>';
     const completed = data.tasks.filter((t) => t.done).length;
     const rate = data.tasks.length ? Math.round(completed / data.tasks.length * 1000) / 10 : 0;
     $("#completed").textContent = completed;
@@ -120,9 +125,15 @@
   function renderSchedule() {
     const days = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
     const hours = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}:00`);
-    const times = [...new Set([...hours, ...data.sessions.map((s) => s[4])])].sort();
+    const weekDates = Object.values(data.weekDates);
+    const taskMarkers = data.tasks.filter((task) => !task.done && weekDates.includes(task.date)).map((task) => ({
+      day: days[new Date(task.date + "T00:00:00").getDay()], time: (task.dueAt || "").split("T")[1] || "09:00",
+      icon: task.type === "exam" ? "✍" : "⏰", label: task.type === "exam" ? "اختبار" : "مهمة", kind: task.type,
+      title: task.title, id: task.id, subjectId: task.subjectId,
+    }));
+    const times = [...new Set([...hours, ...data.sessions.map((s) => s[4]), ...taskMarkers.map((task) => task.time)])].sort();
     $("#scheduleGrid").style.gridTemplateColumns = `65px repeat(${days.length}, 1fr)`;
-    $("#scheduleGrid").innerHTML = '<div class="day">الوقت</div>' + days.map((day) => `<div class="day">${day}</div>`).join("") + times.map((time) => `<div class="hour" dir="ltr">${esc(formatTime(time))}</div>` + days.map((day) => `<div>${data.sessions.filter((s) => s[3] === day && s[4] === time).map((s) => `<button class="session" data-session="${s[0]}"${subjectStyle(s[9])}><b>${esc(s[1])}</b><small>${esc(s[2])}</small></button>`).join("")}</div>`).join("")).join("");
+    $("#scheduleGrid").innerHTML = '<div class="day">الوقت</div>' + days.map((day) => `<div class="day">${day}</div>`).join("") + times.map((time) => `<div class="hour" dir="ltr">${esc(formatTime(time))}</div>` + days.map((day) => `<div>${data.sessions.filter((s) => s[3] === day && s[4] === time).map((s) => `<button class="session" data-session="${s[0]}"${subjectStyle(s[9])}><b>${esc(s[1])}</b><small>${s[8] === "completed" ? "مهمة مكتملة" : "مهمة"}</small></button>`).join("")}${taskMarkers.filter((task) => task.day === day && task.time === time).map((task) => `<button class="session task-marker ${task.kind === "exam" ? "exam-marker" : ""}" data-goto-task="${task.id}"${subjectStyle(task.subjectId)}><b>${task.icon} ${esc(task.title)}</b><small>${task.label}</small></button>`).join("")}</div>`).join("")).join("");
     $("#sessionDay").innerHTML = Object.entries(data.weekDates).map(([day, date]) => `<option value="${date}">${day}</option>`).join("");
     const sessionRows = (sessions) => sessions.map((s) => `<div class="line-item"><time>${esc(s[5])}<br><span dir="ltr">${esc(formatTime(s[4]))}</span></time><div><b>${subjectLabel(s[9], s[1])}</b><small>${esc(s[2])}</small></div><label>${s[8] === "completed" ? "مكتمل" : "مخطط"}</label></div>`).join("");
     $("#dailySessions").innerHTML = sessionRows(data.sessions.filter((s) => s[5] === data.today)) || '<p class="muted">لا توجد جلسات اليوم.</p>';
@@ -154,6 +165,8 @@
   document.addEventListener("click", (event) => {
     const link = event.target.closest('a[href^="#"]');
     if (link && document.getElementById(link.hash.slice(1))?.classList.contains("page")) { event.preventDefault(); navigate(link.hash.slice(1)); }
+    const gotoTask = event.target.closest("[data-goto-task]");
+    if (gotoTask) { navigate("tasks"); $("#search").value = ""; filter = "all"; $$(".filter").forEach((b) => b.classList.toggle("active", b.dataset.filter === "all")); renderTasks(); return; }
     if (event.target.closest("[data-open-task]")) {
       if (!data.subjects.length) { toast("أضيفي مادة أولاً قبل إضافة مهمة."); navigate("subjects"); return; }
       editingTask = null;
@@ -166,6 +179,8 @@
     if (filterButton) { filter = filterButton.dataset.filter; $$(".filter").forEach((b) => b.classList.toggle("active", b === filterButton)); renderTasks(); }
     const edit = event.target.closest("[data-edit]");
     if (edit) {
+      const sessionTask = sessionTasks().find((t) => t.id === edit.dataset.edit);
+      if (sessionTask) { window.studyPlannerManagement?.openSession(sessionTask.sessionId); return; }
       const task = data.tasks.find((t) => t.id === edit.dataset.edit);
       editingTask = task.id;
       $("#taskTitle").value = task.title;
@@ -200,10 +215,10 @@
   document.addEventListener("change", (event) => {
     if (!event.target.matches("[data-done]")) return;
     const input = event.target;
-    const task = data.tasks.find((t) => t.id === input.dataset.done);
+    const item = data.tasks.find((t) => t.id === input.dataset.done) || sessionTasks().find((t) => t.id === input.dataset.done);
     perform(input, async () => {
-      try { await save(task.updateUrl, "PATCH", { status: input.checked ? "completed" : "pending" }); }
-      catch (error) { input.checked = task.done; throw error; }
+      try { await save(item.updateUrl, "PATCH", { status: input.checked ? "completed" : (item.kind === "session" ? "scheduled" : "pending") }); }
+      catch (error) { input.checked = item.done; throw error; }
     });
   });
   $("#search").addEventListener("input", renderTasks);

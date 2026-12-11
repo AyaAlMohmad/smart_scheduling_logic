@@ -581,6 +581,9 @@ select {
   display: block;
   margin-top: 4px;
 }
+.session.task-marker {
+  box-shadow: inset 0 0 0 1px var(--subject-contrast, var(--purple))55;
+}
 .subjects {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

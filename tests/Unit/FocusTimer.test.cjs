@@ -6,7 +6,9 @@ const { runInNewContext } = require('node:vm');
 
 const script = readFileSync(resolve(__dirname, '../../public/assets/time-format.js'), 'utf8') + '\n' + readFileSync(resolve(__dirname, '../../public/assets/script.js'), 'utf8');
 
-function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', requests = [], sessions = [], subjects = [{ id: '2', name: 'Math', difficulty: 'hard', progress: 0 }], management = false } = {}) {
+function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', requests = [], sessions = [], subjects = [{ id: '2', name: 'Math', difficulty: 'hard', progress: 0 }], management = false,
+    tasks = [{ id: '10', subjectId: '2', subject: 'Math', title: 'Homework', done: false, type: 'task', date: '2026-12-08', dueAt: '2026-12-08T17:00' }],
+    weekDates = {} } = {}) {
   const elements = new Map();
   const documentEvents = new Map();
   const intervals = new Map();
@@ -23,9 +25,9 @@ function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', req
   };
   const data = {
     profile: { studyYear: null },
-    today: '2026-12-07', tasks: [{ id: '10', subjectId: '2', subject: 'Math', title: 'Homework', done: false, date: '2026-12-08' }],
+    today: '2026-12-07', tasks,
     subjects,
-    sessions, notifications: [], weekDates: {}, focusDays: {}, focusMinutesToday: 0,
+    sessions, notifications: [], weekDates, focusDays: {}, focusMinutesToday: 0,
     urls: { dashboard: '/dashboard', pomodoro: '/pomodoro', login: '/login', subjects: '/subjects', studyYear: '/profile/study-year' },
   };
   const window = {
@@ -200,6 +202,27 @@ test('weekly schedule preserves weekend sessions and non-hourly start times with
   assert.ok(hours.indexOf('8:30 AM') < hours.indexOf('9:00 AM'));
   assert.equal(hours.at(-1), '11:45 PM');
   assert.deepEqual([...html.matchAll(/data-session="([^"]+)"/g)].map((match) => match[1]), ['2', '1', '3']);
+});
+
+test('weekly schedule renders deadline markers for tasks and exams within the shown week', () => {
+  const tasks = [
+    { id: '10', subjectId: '2', subject: 'Math', title: 'Homework', done: false, type: 'task', date: '2026-12-07', dueAt: '2026-12-07T17:30' },
+    { id: '11', subjectId: '3', subject: 'Physics', title: 'Final exam', done: false, type: 'exam', date: '2026-12-09', dueAt: '2026-12-09T12:00' },
+    { id: '12', subjectId: '2', subject: 'Math', title: 'Done task', done: true, type: 'task', date: '2026-12-07', dueAt: '2026-12-07T10:00' },
+    { id: '13', subjectId: '2', subject: 'Math', title: 'Next month', done: false, type: 'task', date: '2027-01-05', dueAt: '2027-01-05T09:00' },
+  ];
+  const weekDates = { 'الأحد': '2026-12-06', 'الإثنين': '2026-12-07', 'الثلاثاء': '2026-12-08', 'الأربعاء': '2026-12-09', 'الخميس': '2026-12-10', 'الجمعة': '2026-12-11', 'السبت': '2026-12-12' };
+
+  const subjects = [{ id: '2', name: 'Math', difficulty: 'hard', progress: 0, color: '#8abc3f' }, { id: '3', name: 'Physics', difficulty: 'medium', progress: 0 }];
+  const html = page({ sessions: [], subjects, tasks, weekDates }).element('#scheduleGrid').innerHTML;
+
+  assert.match(html, /task-marker[^"]*" data-goto-task="10"[^>]*>.*⏰ Homework/s);
+  assert.match(html, /exam-marker[^"]*" data-goto-task="11"[^>]*>.*✍ Final exam/s);
+  assert.match(html, /--subject-color:#8abc3f/);
+  assert.doesNotMatch(html, /data-goto-task="12"/);
+  assert.doesNotMatch(html, /data-goto-task="13"/);
+  assert.match(html, /17:30|5:30 PM/);
+  assert.match(html, /12:00 PM/);
 });
 
 test('clock formatting and input conversion distinguish midnight, noon and evening', () => {
