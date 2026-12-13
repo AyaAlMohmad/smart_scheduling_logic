@@ -6,6 +6,7 @@ use App\Models\AssignmentExam;
 use App\Models\EnergyLog;
 use App\Models\StudySession;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,8 +21,9 @@ class DashboardController extends Controller
     public function index(Request $request): View|JsonResponse
     {
         $user = $request->user();
-        $weekStart = CarbonImmutable::now()->startOfWeek();
-        $weekEnd = $weekStart->endOfWeek();
+        $weekOffset = max(-52, min(52, (int) $request->query('week', 0)));
+        $weekStart = CarbonImmutable::now()->startOfWeek(CarbonInterface::SUNDAY)->addWeeks($weekOffset);
+        $weekEnd = $weekStart->addDays(6);
 
         $taskCounts = $user->assignmentsExams()
             ->select('status', DB::raw('COUNT(*) as total'))
@@ -37,13 +39,13 @@ class DashboardController extends Controller
 
         $weeklySessions = $user->studySessions()
             ->with('subject')
-            ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->endOfDay()->toDateTimeString()])
             ->orderBy('scheduled_date')->orderBy('start_time')
             ->get()
             ->groupBy(fn (StudySession $s) => $s->scheduled_date->toDateString());
 
         $energyWeek = $user->energyLogs()
-            ->whereBetween('date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+            ->whereBetween('date', [$weekStart->toDateString(), $weekEnd->endOfDay()->toDateTimeString()])
             ->get()
             ->keyBy(fn (EnergyLog $l) => $l->date->toDateString());
 
@@ -71,7 +73,7 @@ class DashboardController extends Controller
             'completed_per_day' => $chartLabels->map(fn ($d) => (int) ($completedByDay[$d] ?? 0)),
             'energy_per_day' => $chartLabels->map(fn ($d) => $energyByDay[$d] ?? null),
             'subject_distribution' => $user->studySessions()
-                ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+                ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->endOfDay()->toDateTimeString()])
                 ->join('subjects', 'subjects.id', '=', 'study_sessions.subject_id')
                 ->select('subjects.name', DB::raw('COUNT(*) as total'))
                 ->groupBy('subjects.name')
@@ -79,23 +81,25 @@ class DashboardController extends Controller
         ];
 
         $assignments = $user->assignmentsExams()->with('subject')->orderBy('due_date')->get();
-        $focusSessions = $user->pomodoroSessions()->where('created_at', '>=', CarbonImmutable::now()->startOfMonth()->min(CarbonImmutable::now()->startOfWeek()))->get();
+        $focusSessions = $user->pomodoroSessions()->where('created_at', '>=', CarbonImmutable::now()->startOfMonth()->min(CarbonImmutable::now()->startOfWeek(CarbonInterface::SUNDAY)))->get();
         $days = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
         $plannerData = [
             'profile' => ['name' => $user->name, 'email' => $user->email, 'studyYear' => $user->study_year],
-            'availability' => $user->availabilitySlots()->orderBy('day_of_week')->orderBy('start_time')->get()->map(fn ($slot) => [
-                'day_of_week' => $slot->day_of_week, 'start_time' => substr($slot->start_time, 0, 5), 'end_time' => substr($slot->end_time, 0, 5),
-            ]),
             'push' => ['publicKey' => config('webpush.vapid.public_key'), 'configured' => (bool) (config('webpush.vapid.public_key') && config('webpush.vapid.private_key') && config('webpush.vapid.subject')), 'workerUrl' => asset('service-worker.js')],
             'today' => today()->toDateString(),
+            'weekOffset' => $weekOffset,
             'subjects' => $user->subjects()->withCount([
                 'assignmentsExams',
                 'assignmentsExams as completed_count' => fn ($query) => $query->completed(),
+                'studySessions',
+                'studySessions as completed_sessions_count' => fn ($query) => $query->where('status', StudySession::STATUS_COMPLETED),
             ])->orderBy('name')->get()->map(fn ($subject) => [
                 'id' => (string) $subject->id,
                 'name' => $subject->name,
                 'difficulty' => ['low' => 'easy', 'medium' => 'medium', 'high' => 'hard'][$subject->difficulty_level],
-                'progress' => $subject->assignments_exams_count > 0 ? round($subject->completed_count / $subject->assignments_exams_count * 100) : 0,
+                'progress' => ($subject->assignments_exams_count + $subject->study_sessions_count) > 0
+                    ? round(($subject->completed_count + $subject->completed_sessions_count) / ($subject->assignments_exams_count + $subject->study_sessions_count) * 100, 1)
+                    : 0,
                 'color' => $subject->color, 'priority' => $subject->priority ?? 3,
                 'deleteUrl' => route('subjects.destroy', $subject),
                 'updateUrl' => route('subjects.update', $subject),
@@ -120,8 +124,10 @@ class DashboardController extends Controller
                 $session->scheduled_date->toDateString(), substr($session->end_time, 0, 5),
                 route('schedule.update', $session), $session->status,
                 (string) $session->subject_id, $session->notes, route('schedule.destroy', $session), route('schedule.reschedule', $session),
+                (int) $session->focus_minutes,
             ])->values(),
-            'energy' => $energyWeek->get(today()->toDateString())?->energy_level,
+            'energy' => $energyWeek->get(today()->toDateString())?->energy_level
+                ?? $user->energyLogs()->latest('date')->value('energy_level'),
             'notifications' => $user->appNotifications()->latest('id')->limit(20)->get()->map->plannerData(),
             'unreadNotifications' => $user->appNotifications()->unread()->count(),
             'focusMinutesToday' => (int) $focusSessions->filter(fn ($session) => $session->created_at->isToday())->sum('duration_minutes'),
@@ -131,14 +137,12 @@ class DashboardController extends Controller
             'weekDates' => collect(range(0, 6))->mapWithKeys(fn ($offset) => [
                 $days[$weekStart->addDays($offset)->dayOfWeek] => $weekStart->addDays($offset)->toDateString(),
             ]),
-            'hasAvailability' => $user->availabilitySlots()->exists(),
             'urls' => [
                 'dashboard' => route('dashboard'),
                 'tasks' => route('assignments.store'),
                 'subjects' => route('subjects.store'),
                 'energy' => route('energy.store'),
                 'generate' => route('schedule.generate'),
-                'availability' => route('schedule.availability'),
                 'pomodoro' => route('pomodoro.store'),
                 'readAll' => route('notifications.read-all'),
                 'login' => route('login'),
@@ -169,6 +173,7 @@ class DashboardController extends Controller
             'charts' => $charts,
             'weekStart' => $weekStart,
             'weekEnd' => $weekEnd,
+            'weekOffset' => $weekOffset,
         ]);
     }
 }

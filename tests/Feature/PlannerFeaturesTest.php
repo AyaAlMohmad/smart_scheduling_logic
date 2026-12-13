@@ -68,6 +68,31 @@ class PlannerFeaturesTest extends TestCase
         $this->assertTrue($notification->fresh()->is_read);
     }
 
+    public function test_subject_progress_includes_sessions_from_all_weeks_and_exams(): void
+    {
+        $user = User::factory()->create();
+        $subject = $user->subjects()->create(['name' => 'Programming', 'difficulty_level' => 'medium']);
+        $empty = $user->subjects()->create(['name' => 'Empty', 'difficulty_level' => 'low']);
+        $user->assignmentsExams()->create([
+            'subject_id' => $subject->id, 'title' => 'Exam', 'type' => 'exam',
+            'due_date' => today(), 'status' => 'completed',
+        ]);
+        $sessions = collect([0, 14])->map(fn ($days) => $user->studySessions()->create([
+            'subject_id' => $subject->id, 'scheduled_date' => today()->addDays($days),
+            'start_time' => '09:00', 'end_time' => '10:00', 'status' => 'scheduled',
+        ]));
+        $this->actingAs($user)->getJson(route('dashboard'))->assertOk()
+            ->assertJsonPath('subjects.0.id', (string) $empty->id)
+            ->assertJsonPath('subjects.0.progress', 0)
+            ->assertJsonPath('subjects.1.progress', 33.3);
+        $this->put(route('schedule.update', $sessions[0]), ['status' => 'completed'])->assertRedirect();
+        $this->getJson(route('dashboard'))->assertOk()->assertJsonPath('subjects.1.progress', 66.7);
+        $this->put(route('schedule.update', $sessions[1]), ['status' => 'completed'])->assertRedirect();
+        $this->getJson(route('dashboard'))->assertOk()->assertJsonPath('subjects.1.progress', 100);
+        $this->put(route('schedule.update', $sessions[0]), ['status' => 'scheduled'])->assertRedirect();
+        $this->getJson(route('dashboard'))->assertOk()->assertJsonPath('subjects.1.progress', 66.7);
+    }
+
     public function test_dashboard_exposes_management_data_without_other_students_records(): void
     {
         $this->freezeTime();
@@ -75,8 +100,7 @@ class PlannerFeaturesTest extends TestCase
         $user->availabilitySlots()->create(['day_of_week' => 1, 'start_time' => '09:00', 'end_time' => '11:00']);
         User::factory()->create()->availabilitySlots()->create(['day_of_week' => 2, 'start_time' => '16:00', 'end_time' => '18:00']);
         $this->actingAs($user)->getJson(route('dashboard'))->assertOk()
-            ->assertJsonPath('profile.email', $user->email)->assertJsonCount(1, 'availability')
-            ->assertJsonPath('availability.0.start_time', '09:00');
+            ->assertJsonPath('profile.email', $user->email);
     }
 
     public function test_push_subscription_rejects_private_endpoints_and_cannot_be_stolen(): void

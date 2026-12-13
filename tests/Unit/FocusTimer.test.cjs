@@ -6,7 +6,7 @@ const { runInNewContext } = require('node:vm');
 
 const script = readFileSync(resolve(__dirname, '../../public/assets/time-format.js'), 'utf8') + '\n' + readFileSync(resolve(__dirname, '../../public/assets/script.js'), 'utf8');
 
-function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', requests = [], sessions = [], subjects = [{ id: '2', name: 'Math', difficulty: 'hard', progress: 0 }], management = false,
+function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', requests = [], sessions = [['1', 'Math', 'Project', 'الأحد', '09:00', '2026-12-07', '11:00', '/sessions/1', 'scheduled', '2', 'Project', '/sessions/1', '/sessions/1/reschedule', 0]], subjects = [{ id: '2', name: 'Math', difficulty: 'hard', progress: 0 }], management = false,
     tasks = [{ id: '10', subjectId: '2', subject: 'Math', title: 'Homework', done: false, type: 'task', date: '2026-12-08', dueAt: '2026-12-08T17:00' }],
     weekDates = {} } = {}) {
   const elements = new Map();
@@ -42,7 +42,16 @@ function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', req
   const fetch = async (url, options) => {
     if (options.method === 'POST') {
       const body = JSON.parse(options.body);
-      requests.push({ url, body });
+      if (body.action !== 'start') requests.push({ url, body });
+      if (url === data.urls.pomodoro && body.study_session_id) {
+        const session = data.sessions.find((item) => item[0] === body.study_session_id);
+        if (body.action === 'start') session[8] = 'in_progress';
+        else {
+          session[13] = Number(session[13] || 0) + body.duration_minutes;
+          const minutes = (value) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+          session[8] = session[13] >= minutes(session[6]) - minutes(session[4]) ? 'completed' : 'in_progress';
+        }
+      }
       if (url === data.urls.studyYear) data.profile.studyYear = body.study_year;
     }
     return { ok: true, status: 200, redirected: false, headers: { get: () => 'application/json' }, json: async () => data };
@@ -58,7 +67,7 @@ function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', req
     clearInterval: (id) => intervals.delete(id), setTimeout: () => 1, clearTimeout() {},
   });
   return {
-    storage, clock, requests, element, clockFormat: window.studyPlannerTime, planner: window.studyPlanner,
+    storage, clock, requests, sessions, element, clockFormat: window.studyPlannerTime, planner: window.studyPlanner,
     openSubject: (id = null) => {
       if (id === null) return element('#addSubject').onclick();
       const event = { target: { closest: (selector) => selector === '[data-edit-subject]' ? { dataset: { editSubject: id } } : null } };
@@ -74,6 +83,63 @@ function page({ storage = new Map(), clock = { now: 1000000 }, userId = '1', req
     time: () => element('#timer').textContent,
   };
 }
+
+test('focus suggestions and switching exclude exams even when their subject needs more progress', () => {
+  const subjects = [
+    { id: '2', name: 'Session subject', difficulty: 'medium', progress: 50 },
+    { id: '3', name: 'Exam only subject', difficulty: 'hard', progress: 0 },
+  ];
+  const tasks = [{ id: '20', subjectId: '3', subject: 'Exam only subject', title: 'Exam only', type: 'exam', done: false, date: '2026-12-07' }];
+  const timer = page({ subjects, tasks });
+  assert.equal(timer.element('#focusTask').textContent, 'Project');
+  assert.match(timer.element('#needsFocus').innerHTML, /Session subject/);
+  assert.doesNotMatch(timer.element('#needsFocus').innerHTML, /Exam only subject/);
+  timer.element('#changeFocus').onclick();
+  assert.equal(timer.element('#focusTask').textContent, 'Project');
+  const empty = page({ subjects, tasks, sessions: [] });
+  assert.equal(empty.element('#focusTask').textContent, 'لا توجد مهام معلقة');
+  assert.equal(empty.element('#needsFocus').innerHTML, 'لا توجد مهام متبقية');
+});
+
+test('focus changes only between unfinished sessions and refuses work without one', async () => {
+  const timer = page({ sessions: [
+    ['1', 'Math', 'First session', 'الأحد', '09:00', '2026-12-07', '10:00', '', 'scheduled', '2', 'First session'],
+    ['2', 'Math', 'Second session', 'الأحد', '10:00', '2026-12-07', '11:00', '', 'in_progress', '2', 'Second session'],
+    ['3', 'Math', 'Completed session', 'الأحد', '11:00', '2026-12-07', '12:00', '', 'completed', '2', 'Completed session'],
+  ] });
+  assert.equal(timer.element('#focusTask').textContent, 'First session');
+  timer.element('#changeFocus').onclick();
+  assert.equal(timer.element('#focusTask').textContent, 'Second session');
+  timer.element('#changeFocus').onclick();
+  assert.equal(timer.element('#focusTask').textContent, 'First session');
+  const empty = page({ sessions: [] });
+  await empty.toggle();
+  empty.tick(60);
+  assert.equal(empty.time(), '25:00');
+  assert.equal(empty.requests.length, 0);
+});
+
+test('thirty minute task runs twenty five minutes then only five after a break', async () => {
+  const first = page({ sessions: [['1', 'Math', 'Project', 'الأحد', '09:00', '2026-12-07', '09:30', '/sessions/1', 'scheduled', '2', 'Project', '', '', 0]] });
+  await first.toggle();
+  assert.equal(first.sessions[0][8], 'in_progress');
+  first.tick(1500);
+  await new Promise(setImmediate);
+  assert.equal(first.sessions[0][13], 25);
+  assert.equal(first.time(), '05:00');
+  await first.toggle();
+  first.tick(300);
+  await new Promise(setImmediate);
+  assert.equal(first.time(), '05:00');
+  const restored = page(first);
+  assert.equal(restored.time(), '05:00');
+  await restored.toggle();
+  restored.tick(300);
+  await new Promise(setImmediate);
+  assert.equal(restored.sessions[0][8], 'completed');
+  assert.equal(restored.sessions[0][13], 30);
+  assert.equal(restored.requests.reduce((sum, item) => sum + item.body.duration_minutes, 0), 30);
+});
 
 test('running timer resumes after refresh and includes time spent reloading', async () => {
   const first = page();
@@ -127,7 +193,10 @@ test('elapsed work session switches to break and is logged once after refresh', 
   await new Promise(setImmediate);
   assert.equal(restored.time(), '05:00');
   assert.equal(restored.requests.length, 1);
-  assert.deepEqual(restored.requests[0].body, { subject_id: '2', duration_minutes: 25 });
+  assert.equal(restored.requests[0].body.subject_id, '2');
+  assert.equal(restored.requests[0].body.duration_minutes, 25);
+  assert.equal(restored.requests[0].body.study_session_id, '1');
+  assert.match(restored.requests[0].body.cycle_id, /^[0-9a-f-]{36}$/);
   const again = page(restored);
   await new Promise(setImmediate);
   assert.equal(again.requests.length, 1);
@@ -216,11 +285,11 @@ test('weekly schedule renders deadline markers for tasks and exams within the sh
   const subjects = [{ id: '2', name: 'Math', difficulty: 'hard', progress: 0, color: '#8abc3f' }, { id: '3', name: 'Physics', difficulty: 'medium', progress: 0 }];
   const html = page({ sessions: [], subjects, tasks, weekDates }).element('#scheduleGrid').innerHTML;
 
-  assert.match(html, /task-marker[^"]*" data-goto-task="10"[^>]*>.*⏰ Homework/s);
-  assert.match(html, /exam-marker[^"]*" data-goto-task="11"[^>]*>.*✍ Final exam/s);
+  assert.match(html, /task-marker[^"]*" data-edit="10"[^>]*>.*⏰ Homework/s);
+  assert.match(html, /exam-marker[^"]*" data-edit="11"[^>]*>.*✍ Final exam/s);
   assert.match(html, /--subject-color:#8abc3f/);
-  assert.doesNotMatch(html, /data-goto-task="12"/);
-  assert.doesNotMatch(html, /data-goto-task="13"/);
+  assert.match(html, /task-marker[^"]*is-done[^"]*" data-edit="12"[^>]*>.*مهمة مكتملة/s);
+  assert.doesNotMatch(html, /data-edit="13"/);
   assert.match(html, /17:30|5:30 PM/);
   assert.match(html, /12:00 PM/);
 });

@@ -7,9 +7,8 @@
   const $ = (selector) => document.querySelector(selector);
   const data = () => planner.getData();
   const levels = { low: "منخفضة", medium: "متوسطة", high: "مرتفعة" };
-  const days = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
   const difficulties = { easy: "low", medium: "medium", hard: "high" };
-  let editingSubject = null, editingSession = null, generateAfterAvailability = false, customSubjectColor = false;
+  let editingSubject = null, editingSession = null, customSubjectColor = false;
   let notices = data().notifications, unreadCount = notices.filter((notice) => !notice.is_read).length, nextNotices = null;
   let pollTimer = null, polling = false;
   const histories = { focus: null, energy: null };
@@ -68,43 +67,34 @@
       close("subjectDialog"); toast("تم حفظ المادة");
     });
   }
-  function openSession(id = null) {
+  function openSession(id = null, prefill = null) {
     if (!data().subjects.length) { toast("أضيفي مادة أولاً."); return; }
     const session = data().sessions.find((item) => item[0] === id);
     editingSession = session?.[0] || null;
     $("#sessionEditorForm").reset();
-    $("#sessionEditorTitle").textContent = session ? "إدارة الجلسة" : "إضافة جلسة";
+    $("#sessionEditorTitle").textContent = session ? "إدارة الجلسة" : "إضافة مهمة";
+    $("#sessionType").value = "session";
     $("#sessionSubject").innerHTML = subjectOptions();
-    if (session) $("#sessionSubject").value = session[9];
-    $("#sessionDate").value = session?.[5] || data().today;
+    $("#sessionSubject").value = session?.[9] || prefill?.subjectId || data().subjects[0].id;
+    $("#sessionDate").value = session?.[5] || prefill?.date || data().today;
     $("#sessionDate").min = session ? "" : data().today;
-    $("#sessionStart").value = session?.[4] || "09:00";
-    $("#sessionEnd").value = session?.[6] || "10:00";
+    $("#sessionStart").value = session?.[4] || prefill?.start || "09:00";
+    const defaultEnd = prefill?.start
+      ? `${String((Number(prefill.start.slice(0, 2)) + 1) % 24).padStart(2, "0")}:${prefill.start.slice(3)}`
+      : "10:00";
+    $("#sessionEnd").value = session?.[6] || prefill?.end || defaultEnd;
     $("#sessionStatus").value = session?.[8] || "scheduled";
     $("#sessionStatus").disabled = !session;
-    $("#sessionNotes").value = session?.[10] || "";
+    $("#sessionNotes").value = session?.[10] || prefill?.notes || "";
     $("#deleteSession").hidden = $("#autoRescheduleSession").hidden = !session;
     show("sessionEditor");
   }
-  function availabilityRow(slot = { day_of_week: 0, start_time: "09:00", end_time: "13:00" }) {
-    const row = document.createElement("div");
-    row.className = "availability-row";
-    row.innerHTML = `<select aria-label="اليوم" data-slot-day>${days.map((day, index) => `<option value="${index}" ${index === Number(slot.day_of_week) ? "selected" : ""}>${day}</option>`).join("")}</select><input type="time" aria-label="من" data-slot-start required value="${esc(slot.start_time)}"><input type="time" aria-label="إلى" data-slot-end required value="${esc(slot.end_time)}"><button class="text-action danger" type="button" data-remove-slot>حذف</button>`;
-    $("#availabilityRows").append(row);
-  }
-  function openAvailability(generate = false) {
-    generateAfterAvailability = generate;
-    $("#availabilityRows").replaceChildren();
-    if (data().availability.length) data().availability.forEach(availabilityRow);
-    else availabilityRow();
-    show("availabilityEditor");
-  }
   async function generateSchedule() {
     if (!data().subjects.length) { toast("أضيفي المواد الدراسية أولاً."); return; }
-    if (!data().hasAvailability) { openAvailability(true); return; }
-    if (!confirm("سيتم استبدال الجلسات المخططة لهذا الأسبوع بخطة ذكية. هل تريدين المتابعة؟")) return;
-    await save(data().urls.generate, "POST", {});
-    toast("تم إنشاء الجدول الذكي");
+    if (!confirm("سيتم توزيع جلسات هذا الأسبوع على الأوقات الفارغة حسب طاقتك. هل تريدين المتابعة؟")) return;
+    const result = await request(data().urls.generate, "POST", { week_start: Object.values(data().weekDates)[0] });
+    await refresh();
+    toast(result?.created ? `تم توزيع ${result.created} جلسة في هذا الأسبوع` : "لا توجد جلسات يمكن توزيعها على أوقات قادمة في هذا الأسبوع.");
   }
   async function loadHistory(kind, url = data().urls[kind === "focus" ? "focusHistory" : "energyHistory"]) {
     const result = await request(url);
@@ -125,8 +115,6 @@
     if (subject) openSubject(subject.dataset.editSubject);
     const cancel = event.target.closest("[data-close-dialog]");
     if (cancel) close(cancel.dataset.closeDialog);
-    const removeSlot = event.target.closest("[data-remove-slot]");
-    if (removeSlot) removeSlot.closest(".availability-row").remove();
     const editEnergy = event.target.closest("[data-edit-energy]");
     if (editEnergy) openEnergy(histories.energy.data.find((record) => record.id === editEnergy.dataset.editEnergy));
     const deleteRecord = event.target.closest("[data-delete-record]");
@@ -158,6 +146,15 @@
     if (!subject || !confirm(`حذف «${subject.name}» سيحذف المهام والجلسات المرتبطة بها أيضاً. هل تريدين المتابعة؟`)) return;
     await save(subject.deleteUrl, "DELETE"); close("subjectDialog"); toast("تم حذف المادة");
   });
+  $("#sessionType").addEventListener("change", () => {
+    if ($("#sessionType").value !== "exam") return;
+    const prefill = {
+      type: "exam", title: $("#sessionNotes").value, subjectId: $("#sessionSubject").value,
+      dueAt: `${$("#sessionDate").value}T${$("#sessionStart").value}`,
+    };
+    close("sessionEditor");
+    planner.openTask(null, prefill);
+  });
   const addSessionButton = $("#addSession");
   if (addSessionButton) addSessionButton.onclick = () => openSession();
   $("#sessionEditorForm").addEventListener("submit", (event) => {
@@ -182,17 +179,6 @@
     const session = data().sessions.find((item) => item[0] === editingSession);
     if (!confirm("نقل الجلسة تلقائياً إلى أقرب وقت متاح؟")) return;
     await save(session[12], "POST", {}); close("sessionEditor"); toast("تم نقل الجلسة لأقرب وقت متاح");
-  });
-  $("#addAvailabilityRow").onclick = () => availabilityRow();
-  $("#availabilityEditorForm").addEventListener("submit", (event) => {
-    event.preventDefault();
-    perform(event.submitter, async () => {
-      const slots = [...$("#availabilityRows").children].map((row) => ({ day_of_week: Number(row.querySelector("[data-slot-day]").value), start_time: row.querySelector("[data-slot-start]").value, end_time: row.querySelector("[data-slot-end]").value }));
-      if (!slots.length || slots.some((slot) => slot.end_time <= slot.start_time)) throw new Error("أضيفي فترة صحيحة واحدة على الأقل، على أن تكون النهاية بعد البداية.");
-      if (data().hasAvailability && !confirm("استبدال أوقات التفرغ المحفوظة بهذه الفترات؟ الجلسات الحالية لن تُحذف.")) return;
-      await save(data().urls.availability, "POST", { slots }); close("availabilityEditor"); toast("تم حفظ أوقات التفرغ");
-      if (generateAfterAvailability) await generateSchedule();
-    });
   });
   $("#autoSchedule").onclick = () => perform($("#autoSchedule"), generateSchedule);
   for (const kind of ["focus", "energy"]) {

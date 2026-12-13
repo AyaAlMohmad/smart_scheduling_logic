@@ -13,7 +13,9 @@ class EnergyLog extends Model
     use HasFactory;
 
     public const LEVEL_LOW = 'low';
+
     public const LEVEL_MEDIUM = 'medium';
+
     public const LEVEL_HIGH = 'high';
 
     public const LEVELS = [

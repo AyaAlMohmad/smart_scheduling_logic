@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class StudyAppTest extends TestCase
@@ -19,6 +20,44 @@ class StudyAppTest extends TestCase
         ]);
 
         return [$user, $subject];
+    }
+
+    public function test_focus_tracks_session_progress_and_completes_without_counting_breaks(): void
+    {
+        [$user, $subject] = $this->userWithSubject();
+        $session = $user->studySessions()->create([
+            'subject_id' => $subject->id, 'scheduled_date' => today(),
+            'start_time' => '10:00', 'end_time' => '10:30', 'status' => 'scheduled',
+        ]);
+        $this->actingAs($user)->postJson(route('pomodoro.store'), [
+            'study_session_id' => $session->id, 'action' => 'start',
+        ])->assertSuccessful();
+        $this->assertSame('in_progress', $session->fresh()->status);
+        $payload = ['study_session_id' => $session->id, 'duration_minutes' => 25, 'cycle_id' => (string) Str::uuid()];
+        $this->postJson(route('pomodoro.store'), $payload)->assertSuccessful();
+        $this->postJson(route('pomodoro.store'), $payload)->assertSuccessful();
+        $this->assertEquals(25, $session->fresh()->focus_minutes);
+        $this->assertSame('in_progress', $session->fresh()->status);
+        $this->assertSame(1, $user->pomodoroSessions()->count());
+        $this->postJson(route('pomodoro.store'), [
+            ...$payload, 'duration_minutes' => 5, 'cycle_id' => (string) Str::uuid(),
+        ])->assertSuccessful();
+        $this->assertEquals(30, $session->fresh()->focus_minutes);
+        $this->assertSame('completed', $session->fresh()->status);
+        $this->assertEquals(30, $user->pomodoroSessions()->sum('duration_minutes'));
+    }
+
+    public function test_focus_cannot_update_another_users_session(): void
+    {
+        [$owner, $subject] = $this->userWithSubject();
+        $session = $owner->studySessions()->create([
+            'subject_id' => $subject->id, 'scheduled_date' => today(),
+            'start_time' => '10:00', 'end_time' => '10:30', 'status' => 'scheduled',
+        ]);
+        $this->actingAs(User::factory()->create())->postJson(route('pomodoro.store'), [
+            'study_session_id' => $session->id, 'action' => 'start',
+        ])->assertUnprocessable()->assertJsonValidationErrors('study_session_id');
+        $this->assertSame('scheduled', $session->fresh()->status);
     }
 
     public function test_subject_crud(): void
@@ -100,10 +139,14 @@ class StudyAppTest extends TestCase
     {
         [$user, $subject] = $this->userWithSubject();
 
-        $monday = now()->startOfWeek();
+        $physics = $user->subjects()->create(['name' => 'Physics', 'difficulty_level' => 'medium']);
+        $monday = now()->startOfWeek(0);
+        $this->travelTo($monday->setTime(8, 0));
         $u = $user;
-        $u->availabilitySlots()->create(['day_of_week' => $monday->dayOfWeek, 'start_time' => '16:00', 'end_time' => '19:00']);
         $u->energyLogs()->create(['date' => $monday->toDateString(), 'energy_level' => 'high']);
+        // Two existing sessions crammed at 07:00 on a different day get relocated.
+        $u->studySessions()->create(['subject_id' => $subject->id, 'scheduled_date' => $monday->copy()->addDay()->toDateString(), 'start_time' => '07:00', 'end_time' => '07:45', 'status' => 'scheduled', 'notes' => 'إنشاء مشروع']);
+        $u->studySessions()->create(['subject_id' => $physics->id, 'scheduled_date' => $monday->copy()->addDay()->toDateString(), 'start_time' => '07:00', 'end_time' => '07:30', 'status' => 'scheduled', 'notes' => 'مراجعة']);
         $u->assignmentsExams()->create([
             'subject_id' => $subject->id,
             'title' => 'Exam',
@@ -114,19 +157,17 @@ class StudyAppTest extends TestCase
         $this->actingAs($user)->post(route('schedule.generate'))
             ->assertRedirect(route('schedule.index'));
 
-        $this->assertEquals(3, $user->studySessions()->count()); // 3-hour slot → 3 sessions
+        // Existing sessions were moved into the day's free hours, not duplicated.
+        $this->assertEquals(2, $user->studySessions()->count());
         $this->assertEquals($monday->toDateString(), $user->studySessions()->first()->scheduled_date->toDateString());
+        $this->assertTrue($user->studySessions()->first()->start_time >= '08:00');
+        $this->assertSame('إنشاء مشروع', $user->studySessions()->where('subject_id', $subject->id)->first()->notes);
     }
 
     public function test_reschedule_moves_session_and_notifies(): void
     {
         [$user, $subject] = $this->userWithSubject();
-        $nextWeek = now()->addWeek()->startOfWeek();
-        $user->availabilitySlots()->create([
-            'day_of_week' => $nextWeek->dayOfWeek,
-            'start_time' => '10:00',
-            'end_time' => '12:00',
-        ]);
+        $weekEnd = now()->startOfWeek(0)->addDays(6)->toDateString();
 
         $session = $user->studySessions()->create([
             'subject_id' => $subject->id,
@@ -139,7 +180,8 @@ class StudyAppTest extends TestCase
         $this->actingAs($user)->post(route('schedule.reschedule', $session));
         $moved = $session->fresh();
         $this->assertEquals('rescheduled', $moved->status);
-        $this->assertEquals($nextWeek->toDateString(), $moved->scheduled_date->toDateString());
+        $this->assertGreaterThanOrEqual(today()->toDateString(), $moved->scheduled_date->toDateString());
+        $this->assertLessThanOrEqual($weekEnd, $moved->scheduled_date->toDateString());
         $this->assertEquals(1, $user->appNotifications()->count());
     }
 

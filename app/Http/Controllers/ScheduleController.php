@@ -9,6 +9,7 @@ use App\Http\Requests\UpdateStudySessionRequest;
 use App\Models\StudySession;
 use App\Services\SmartScheduleService;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -24,11 +25,11 @@ class ScheduleController extends Controller
      */
     public function index(Request $request): View
     {
-        $weekStart = CarbonImmutable::parse($request->query('week', 'now'))->startOfWeek();
+        $weekStart = CarbonImmutable::parse($request->query('week', 'now'))->startOfWeek(CarbonInterface::SUNDAY);
 
         $sessions = $request->user()->studySessions()
             ->with('subject')
-            ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekStart->endOfWeek()->toDateString()])
+            ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekStart->addDays(6)->endOfDay()->toDateTimeString()])
             ->orderBy('scheduled_date')->orderBy('start_time')
             ->get()
             ->groupBy(fn (StudySession $s) => $s->scheduled_date->toDateString());
@@ -36,7 +37,7 @@ class ScheduleController extends Controller
         return view('schedule.index', [
             'sessions' => $sessions,
             'weekStart' => $weekStart,
-            'weekEnd' => $weekStart->endOfWeek(),
+            'weekEnd' => $weekStart->addDays(6),
         ]);
     }
 
@@ -95,13 +96,17 @@ class ScheduleController extends Controller
     /**
      * Run the smart scheduler to distribute sessions across the week.
      */
-    public function generate(GenerateScheduleRequest $request): RedirectResponse
+    public function generate(GenerateScheduleRequest $request): RedirectResponse|JsonResponse
     {
         $weekStart = $request->filled('week_start')
-            ? CarbonImmutable::parse($request->input('week_start'))->startOfWeek()
+            ? CarbonImmutable::parse($request->input('week_start'))->startOfWeek(CarbonInterface::SUNDAY)
             : null;
 
         $created = $this->scheduler->generateWeeklySchedule($request->user(), $weekStart);
+
+        if ($request->expectsJson()) {
+            return response()->json(['created' => $created->count()]);
+        }
 
         return redirect()->route('schedule.index')
             ->with('success', "Smart schedule generated: {$created->count()} sessions created.");
@@ -117,14 +122,14 @@ class ScheduleController extends Controller
         $moved = $this->scheduler->rescheduleSession($session);
 
         if ($request->expectsJson()) {
-            abort_unless($moved, 422, 'لا يوجد وقت متاح خلال الأسبوعين القادمين.');
+            abort_unless($moved, 422, 'لا يوجد وقت متاح داخل هذا الأسبوع.');
 
             return back()->with('success', 'Session rescheduled.');
         }
 
         return back()->with(
             $moved ? 'success' : 'error',
-            $moved ? 'Session rescheduled.' : 'No free slot found in the next two weeks.'
+            $moved ? 'Session rescheduled.' : 'No free slot found within the same week.'
         );
     }
 

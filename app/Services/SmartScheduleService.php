@@ -9,6 +9,7 @@ use App\Models\StudySession;
 use App\Models\Subject;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -16,18 +17,26 @@ use Illuminate\Support\Facades\DB;
  * Smart scheduling engine (نظام الجدولة الذكي).
  *
  * Distributes study sessions across the week by combining:
- *  - the user's weekly availability windows (availability_slots)
+ *  - free daytime hours (every hour is usable unless a session occupies it)
  *  - subject difficulty weights (hard subjects get more + earlier slots)
  *  - the user's logged daily energy level (hard subjects land on high-energy days)
  *  - pending assignment/exam deadlines (urgent subjects are prioritised)
  */
 class SmartScheduleService
 {
-    /** Default session length in minutes when splitting free slots. */
-    private const SESSION_MINUTES = 60;
-
     /** Minimum usable free-slot length in minutes. */
     private const MIN_SLOT_MINUTES = 30;
+
+    /** Shortest session worth keeping when squeezing into a slot. */
+    private const MIN_SESSION_MINUTES = 20;
+
+    /** Gap left between relocated sessions in minutes. */
+    private const BREAK_MINUTES = 15;
+
+    /** Default schedulable day window — every hour is usable unless a session occupies it. */
+    private const DAY_START = '08:00';
+
+    private const DAY_END = '23:00';
 
     /**
      * Generate a smart weekly schedule for the user.
@@ -39,82 +48,111 @@ class SmartScheduleService
      */
     public function generateWeeklySchedule(User $user, ?CarbonImmutable $weekStart = null): Collection
     {
-        $weekStart ??= CarbonImmutable::now()->startOfWeek();
-        $weekEnd = $weekStart->endOfWeek();
+        $weekStart ??= CarbonImmutable::now()->startOfWeek(CarbonInterface::SUNDAY);
+        $weekEnd = $weekStart->addDays(6);
 
         $subjects = $user->subjects()->get();
         if ($subjects->isEmpty()) {
             return collect();
         }
 
-        $availability = $user->availabilitySlots()->get()->groupBy('day_of_week');
         $energyByDate = $this->energyMap($user, $weekStart, $weekEnd);
         $subjectWeights = $this->subjectWeights($user, $subjects, $weekEnd);
 
-        return DB::transaction(function () use ($user, $subjects, $availability, $energyByDate, $subjectWeights, $weekStart, $weekEnd) {
-            // Drop previously generated (still pending) sessions for that week.
-            $user->studySessions()
-                ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
-                ->where('status', StudySession::STATUS_SCHEDULED)
-                ->delete();
+        // Daily cap driven by the user's latest chosen energy level:
+        // low spreads sessions thinly across the week, high packs upcoming days.
+        $planEnergy = $user->energyLogs()->latest('date')->value('energy_level');
+        $perDayLimit = match ($planEnergy) {
+            EnergyLog::LEVEL_HIGH => 4,
+            EnergyLog::LEVEL_LOW => 1,
+            default => 2,
+        };
 
-            // Preserve occupied time (completed / in-progress sessions stay).
-            $occupied = $user->studySessions()
-                ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+        return DB::transaction(function () use ($user, $subjects, $energyByDate, $subjectWeights, $weekStart, $weekEnd, $perDayLimit) {
+            // Sessions that can be moved: still-pending ones in this week.
+            // Completed / in-progress / missed sessions keep their slots.
+            $weekSessions = $user->studySessions()
+                ->whereBetween('scheduled_date', [$weekStart->toDateString(), $weekEnd->endOfDay()->toDateTimeString()])
                 ->get();
 
-            $created = collect();
+            $movableBySubject = $weekSessions
+                ->whereIn('status', [StudySession::STATUS_SCHEDULED, StudySession::STATUS_RESCHEDULED])
+                ->sortByDesc(fn (StudySession $s) => $subjectWeights[$s->subject_id] ?? 0)
+                ->groupBy('subject_id')
+                ->map->values();
 
-            // Order days by energy: hardest subjects first on the highest-energy days.
-            $days = collect(range(0, 6))
-                ->map(fn (int $offset) => $weekStart->addDays($offset))
-                ->sortByDesc(fn (CarbonImmutable $d) => $energyByDate[$d->toDateString()] ?? 2)
-                ->values();
-
+            $remaining = $subjects->mapWithKeys(fn (Subject $s) => [
+                $s->id => $movableBySubject->get($s->id, collect())->count(),
+            ])->all();
             $subjectsByNeed = $subjects->sortByDesc(fn (Subject $s) => $subjectWeights[$s->id] ?? 0)->values();
 
-            foreach ($days as $date) {
+            $moved = collect();
+
+            foreach (range(0, 6) as $offset) {
+                if (array_sum($remaining) === 0) {
+                    break;
+                }
+                $date = $weekStart->addDays($offset);
+                if ($date->endOfDay()->isPast()) {
+                    continue;
+                }
                 $dateStr = $date->toDateString();
-                $slots = $availability->get($date->dayOfWeek, collect());
                 $dayEnergy = $energyByDate[$dateStr] ?? 2; // default medium
+                $placedToday = [];
 
                 // Prefer subjects whose difficulty matches today's energy.
                 $orderedSubjects = $subjectsByNeed->sortByDesc(function (Subject $s) use ($subjectWeights, $dayEnergy) {
                     $match = $s->difficultyWeight() <= $dayEnergy ? 10 : 0;
 
                     return $match + ($subjectWeights[$s->id] ?? 0);
-                });
+                })->values();
 
-                foreach ($slots as $slot) {
-                    $freeIntervals = $this->subtractOccupied(
-                        CarbonImmutable::parse($dateStr.' '.$slot->start_time),
-                        CarbonImmutable::parse($dateStr.' '.$slot->end_time),
-                        $occupied->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
-                        $created->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
-                    );
+                // The whole day is usable: busy time is only the sessions that
+                // keep their current slot plus ones already relocated here.
+                $busy = $weekSessions
+                    ->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr && ! $moved->contains('id', $s->id))
+                    ->concat($moved->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr));
 
-                    $i = 0;
-                    foreach ($freeIntervals as [$start, $end]) {
-                        while ($start->addMinutes(self::SESSION_MINUTES)->lte($end)) {
-                            $subject = $orderedSubjects->get($i % max(1, $orderedSubjects->count()));
-                            $i++;
+                $freeIntervals = $this->subtractOccupied(
+                    CarbonImmutable::parse($dateStr.' '.self::DAY_START),
+                    CarbonImmutable::parse($dateStr.' '.self::DAY_END),
+                    $busy,
+                );
 
-                            $sessionEnd = $start->addMinutes(self::SESSION_MINUTES);
-                            $created->push(StudySession::create([
-                                'user_id' => $user->id,
-                                'subject_id' => $subject->id,
-                                'scheduled_date' => $dateStr,
-                                'start_time' => $start->format('H:i:s'),
-                                'end_time' => $sessionEnd->format('H:i:s'),
-                                'status' => StudySession::STATUS_SCHEDULED,
-                            ]));
-                            $start = $sessionEnd;
+                foreach ($freeIntervals as [$start, $end]) {
+                    if ($date->isToday() && $start->isPast()) {
+                        $start = CarbonImmutable::now()->ceilMinutes(15);
+                    }
+                    while ($start->addMinutes(self::MIN_SESSION_MINUTES)->lte($end)) {
+                        if (count($placedToday) >= $perDayLimit) {
+                            break 2;
                         }
+                        $subject = $orderedSubjects->first(
+                            fn (Subject $s) => ($remaining[$s->id] ?? 0) > 0 && ! isset($placedToday[$s->id])
+                        );
+                        if (! $subject) {
+                            break 2;
+                        }
+
+                        $session = $movableBySubject[$subject->id]->shift();
+                        $duration = (int) CarbonImmutable::parse($session->start_time)
+                            ->diffInMinutes(CarbonImmutable::parse($session->end_time));
+                        $minutes = min($duration, (int) $start->diffInMinutes($end));
+                        $sessionEnd = $start->addMinutes($minutes);
+                        $session->update([
+                            'scheduled_date' => $dateStr,
+                            'start_time' => $start->format('H:i:s'),
+                            'end_time' => $sessionEnd->format('H:i:s'),
+                        ]);
+                        $moved->push($session->refresh());
+                        $placedToday[$subject->id] = true;
+                        $remaining[$subject->id]--;
+                        $start = $sessionEnd->addMinutes(self::BREAK_MINUTES);
                     }
                 }
             }
 
-            return $created;
+            return $moved;
         });
     }
 
@@ -128,15 +166,22 @@ class SmartScheduleService
         $duration = CarbonImmutable::parse($session->start_time)
             ->diffInMinutes(CarbonImmutable::parse($session->end_time));
 
-        $availability = $user->availabilitySlots()->get()->groupBy('day_of_week');
         $occupied = $user->studySessions()
             ->active()
             ->where('id', '!=', $session->id)
             ->where('scheduled_date', '>=', now()->toDateString())
             ->get();
 
+        // Keep the session inside its displayed week so it does not vanish
+        // from the weekly grid.
+        $weekEnd = CarbonImmutable::parse($session->scheduled_date)
+            ->startOfWeek(CarbonInterface::SUNDAY)->addDays(6);
+
         for ($offset = 0; $offset < 14; $offset++) {
             $date = CarbonImmutable::now()->addDays($offset);
+            if ($date->gt($weekEnd)) {
+                break;
+            }
             if ($offset === 0) {
                 $date = CarbonImmutable::parse($session->scheduled_date)->lt($date)
                     ? CarbonImmutable::now()
@@ -144,33 +189,31 @@ class SmartScheduleService
             }
             $dateStr = $date->toDateString();
 
-            foreach ($availability->get($date->dayOfWeek, collect()) as $slot) {
-                $free = $this->subtractOccupied(
-                    CarbonImmutable::parse($dateStr.' '.$slot->start_time),
-                    CarbonImmutable::parse($dateStr.' '.$slot->end_time),
-                    $occupied->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
-                );
+            $free = $this->subtractOccupied(
+                CarbonImmutable::parse($dateStr.' '.self::DAY_START),
+                CarbonImmutable::parse($dateStr.' '.self::DAY_END),
+                $occupied->filter(fn (StudySession $s) => $s->scheduled_date->toDateString() === $dateStr),
+            );
 
-                foreach ($free as [$start, $end]) {
-                    if ($date->isToday() && $start->isPast()) {
-                        $start = CarbonImmutable::now()->ceilMinutes(15);
-                    }
-                    if ($start->addMinutes($duration)->lte($end)) {
-                        $session->update([
-                            'scheduled_date' => $dateStr,
-                            'start_time' => $start->format('H:i:s'),
-                            'end_time' => $start->addMinutes($duration)->format('H:i:s'),
-                            'status' => StudySession::STATUS_RESCHEDULED,
-                        ]);
+            foreach ($free as [$start, $end]) {
+                if ($date->isToday() && $start->isPast()) {
+                    $start = CarbonImmutable::now()->ceilMinutes(15);
+                }
+                if ($start->addMinutes($duration)->lte($end)) {
+                    $session->update([
+                        'scheduled_date' => $dateStr,
+                        'start_time' => $start->format('H:i:s'),
+                        'end_time' => $start->addMinutes($duration)->format('H:i:s'),
+                        'status' => StudySession::STATUS_RESCHEDULED,
+                    ]);
 
-                        AppNotification::create([
-                            'user_id' => $user->id,
-                            'title' => 'Session rescheduled',
-                            'message' => "Your {$session->subject->name} session was moved to {$dateStr} at {$start->format('g:i A')}.",
-                        ]);
+                    AppNotification::create([
+                        'user_id' => $user->id,
+                        'title' => 'Session rescheduled',
+                        'message' => "Your {$session->subject->name} session was moved to {$dateStr} at {$start->format('g:i A')}.",
+                    ]);
 
-                        return $session->refresh();
-                    }
+                    return $session->refresh();
                 }
             }
         }
@@ -222,7 +265,7 @@ class SmartScheduleService
     private function energyMap(User $user, CarbonImmutable $start, CarbonImmutable $end): array
     {
         return $user->energyLogs()
-            ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
+            ->whereBetween('date', [$start->toDateString(), $end->endOfDay()->toDateTimeString()])
             ->get()
             ->mapWithKeys(fn (EnergyLog $log) => [$log->date->toDateString() => $log->energyWeight()])
             ->all();

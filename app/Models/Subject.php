@@ -14,7 +14,9 @@ class Subject extends Model
     use HasFactory;
 
     public const DIFFICULTY_LOW = 'low';
+
     public const DIFFICULTY_MEDIUM = 'medium';
+
     public const DIFFICULTY_HIGH = 'high';
 
     public const DIFFICULTY_LEVELS = [

@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['user_id', 'subject_id', 'duration_minutes', 'started_at', 'ended_at'])]
+#[Fillable(['user_id', 'subject_id', 'study_session_id', 'cycle_id', 'duration_minutes', 'started_at', 'ended_at'])]
 class PomodoroSession extends Model
 {
     use HasFactory;

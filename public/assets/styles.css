@@ -3,7 +3,7 @@
 }
 [hidden] { display: none !important; }
 .time12-picker > select { padding-inline: 5px; direction: ltr; }
-#availabilityEditor { width: min(94vw, 720px); }
+
 .action-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .management-form { display: grid; gap: 10px; margin-top: 18px; }
 .management-form label, dialog label { font-size: 11px; color: var(--muted); }
@@ -13,14 +13,12 @@
 .notice.is-read { opacity: .65; }
 .notice .action-group { margin-bottom: 0; }
 textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: inherit; font-size: 12px; color: var(--ink); margin-block: 8px; }
-.availability-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; align-items: start; }
-.availability-row input, .availability-row select { min-width: 0; }
+
 .notifications { overflow-y: auto; }
 #records .columns, #settings .columns { align-items: start; }
 #records .line-item, #settings .card { overflow-wrap: anywhere; }
 @media (max-width: 780px) {
   #schedule .section-head { flex-direction: column; align-items: stretch; }
-  .availability-row { grid-template-columns: 1fr 1fr; }
 }
 .auth-page { min-height: 100vh; display: grid; place-items: center; padding: 32px 20px; }
 .auth-shell { width: min(960px, 100%); display: grid; grid-template-columns: 1fr 1fr; gap: 80px; align-items: center; }
@@ -444,6 +442,9 @@ button,
   border: 1px solid #e3e5ee;
   color: #777e93;
 }
+a.outline { text-decoration: none; }
+.week-nav { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; font-size: 16px; }
+.week-range { min-width: 110px; text-align: center; }
 .section-head h1 {
   margin-top: 4px;
 }
@@ -583,6 +584,12 @@ select {
 }
 .session.task-marker {
   box-shadow: inset 0 0 0 1px var(--subject-contrast, var(--purple))55;
+}
+.session.is-done {
+  opacity: 0.65;
+}
+.session.is-done b {
+  text-decoration: line-through;
 }
 .subjects {
   display: grid;
